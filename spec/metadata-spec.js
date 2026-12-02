@@ -228,6 +228,21 @@ describe("Metadata inspector", () => {
     expect(item.getMetadata).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for the restored dock to reveal its contents before reading metadata", async () => {
+    const item = await open();
+    const dock = lumine.workspace.getRightDock();
+    dock.beginInitialRestore({ visible: true, size: 250 });
+    try {
+      main.showForItem(item);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(dock.isVisible()).toBeTrue();
+      expect(item.getMetadata).not.toHaveBeenCalled();
+    } finally {
+      dock.endInitialRestore();
+    }
+    await until(() => item.getMetadata.calls.count() === 1 && !main.view.loading);
+  });
+
   it("keeps the remembered document while its own pane receives focus", async () => {
     const item = await open();
     const view = await show(item);
