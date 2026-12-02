@@ -197,7 +197,7 @@ describe("Metadata inspector", () => {
     const view = await main.showForItem(item);
     await until(() => item.getMetadata.calls.count() === 1 && view.loading);
     expect(view.element.querySelector(".panel-empty-state")).toBeNull();
-    expect(view.element.querySelector(".metadata-status").textContent).toBe("Loading metadata…");
+    expect(view.element.querySelector(".dock-loading").textContent).toBe("Loading metadata…");
     gate.resolve([]);
     await until(() => !view.loading);
     expect(view.element.querySelector(".panel-empty-state").textContent).toBe(
@@ -434,103 +434,37 @@ describe("Metadata inspector", () => {
     expect(next).not.toBe(view);
   });
 
-  it("does not restore focus after the user leaves an asynchronously opening inspector", async () => {
-    spyOn(lumine.workspace, "getFocusedWindow").and.returnValue(lumine.workspace.getMainWindow());
-    const item = await open();
-    const other = await open({ value: "Another document" });
-    lumine.workspace.paneForItem(item).activateItem(item);
+  it("shows loading immediately, then leaves focus where the user moves it", async () => {
+    const gate = deferred();
+    const item = await open({ getMetadata: () => gate.promise });
     item.element.focus();
+    const view = main.showForItem(item);
+    expect(lumine.workspace.paneContainerForItem(view).isVisible()).toBeTrue();
+    expect(view.element.querySelector(".dock-loading")).not.toBeNull();
     expect(document.activeElement).toBe(item.element);
-    const view = main.getView();
-    const gate = deferred();
-    const arrived = deferred();
-    const originalOpen = lumine.workspace.open.bind(lumine.workspace);
-    spyOn(lumine.workspace, "open").and.callFake(async (candidate, options) => {
-      const result = await originalOpen(candidate, options);
-      if (candidate === view) {
-        arrived.resolve();
-        await gate.promise;
-      }
-      return result;
-    });
-    const opening = main.showForItem(item, { focus: true });
-    await arrived.promise;
-    lumine.workspace.paneForItem(other).activateItem(other);
+    await until(() => view.loading);
+    const other = await open({ value: "Another document" });
     other.element.focus();
+    gate.resolve(section("Old source"));
+    await until(() => view.element.textContent.includes("Another document"));
     expect(document.activeElement).toBe(other.element);
-    gate.resolve();
-    await opening;
-    expect(document.activeElement).toBe(other.element);
+    expect(view.element.textContent).not.toContain("Old source");
   });
 
-  it("does not reclaim operating system focus when its opening window loses focus", async () => {
+  it("focuses the inspector synchronously only when requested", async () => {
     const item = await open();
     item.element.focus();
-    const host = lumine.workspace.getMainWindow();
-    let focusedHost = host;
-    spyOn(lumine.workspace, "getFocusedWindow").and.callFake(() => focusedHost);
-    const hostFocus = spyOn(host, "focus");
-    const view = main.getView();
-    const viewFocus = spyOn(view, "focus").and.callThrough();
-    const gate = deferred();
-    const arrived = deferred();
-    const originalOpen = lumine.workspace.open.bind(lumine.workspace);
-    spyOn(lumine.workspace, "open").and.callFake(async (candidate, options) => {
-      const result = await originalOpen(candidate, options);
-      if (candidate === view) {
-        arrived.resolve();
-        await gate.promise;
-      }
-      return result;
-    });
-    const opening = main.showForItem(item, { focus: true });
-    await arrived.promise;
-    const pane = lumine.workspace.paneForItem(view);
-    const activatePane = spyOn(pane, "activate").and.callThrough();
-    const focusedElement = host.getDocument().activeElement;
-    expect(focusedElement).toBe(item.element);
-    focusedHost = null;
-    gate.resolve();
-    await opening;
-    expect(host.getDocument().activeElement).toBe(focusedElement);
-    expect(viewFocus).not.toHaveBeenCalled();
-    expect(hostFocus).not.toHaveBeenCalled();
-    expect(activatePane).not.toHaveBeenCalled();
-  });
-
-  it("focuses the inspector when the initiating physical window retains focus", async () => {
-    const item = await open();
-    item.element.focus();
-    const host = lumine.workspace.getMainWindow();
-    spyOn(lumine.workspace, "getFocusedWindow").and.returnValue(host);
-    const hostFocus = spyOn(host, "focus");
-    const view = main.getView();
-    const viewFocus = spyOn(view, "focus").and.callThrough();
-    expect(await main.showForItem(item, { focus: true })).toBe(view);
-    expect(viewFocus).toHaveBeenCalledTimes(1);
-    expect(hostFocus).toHaveBeenCalledTimes(1);
+    const view = main.showForItem(item, { focus: true });
     expect(document.activeElement).toBe(view.element);
   });
 
-  it("retires an inspector while its workspace open operation is pending", async () => {
-    const item = await open();
-    const view = main.getView();
+  it("retires an inspector while the document read is pending", async () => {
     const gate = deferred();
-    const arrived = deferred();
-    const originalOpen = lumine.workspace.open.bind(lumine.workspace);
-    spyOn(lumine.workspace, "open").and.callFake(async (candidate, options) => {
-      const result = await originalOpen(candidate, options);
-      if (candidate === view) {
-        arrived.resolve();
-        await gate.promise;
-      }
-      return result;
-    });
-    const opening = main.showForItem(item);
-    await arrived.promise;
+    const item = await open({ getMetadata: () => gate.promise });
+    const view = main.showForItem(item);
+    await until(() => view.loading);
     await lumine.packages.deactivatePackage("metadata");
-    gate.resolve();
-    expect(await opening).toBeNull();
+    gate.resolve(section("Discarded"));
     expect(view.isDestroyed()).toBeTrue();
     expect(lumine.workspace.paneForItem(view)).toBeUndefined();
     main = (await lumine.packages.activatePackage("metadata")).mainModule;
