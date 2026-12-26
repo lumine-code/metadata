@@ -141,7 +141,7 @@ describe("Metadata inspector", () => {
     const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {});
     item.setValue("Updated metadata");
     await waitForMetadata(() => element.textContent.includes("Updated metadata"));
-    assert.ok(!(reveal.mock.callCount() > 0));
+    assert.equal(reveal.mock.callCount(), 0);
     const filler = document.createElement("div");
     filler.style.minHeight = "1200px";
     element.append(filler);
@@ -218,7 +218,7 @@ describe("Metadata inspector", () => {
     const item = await open();
     const view = main.getView();
     await Promise.resolve();
-    assert.ok(!(item.getMetadata.mock.callCount() > 0));
+    assert.equal(item.getMetadata.mock.callCount(), 0);
     await view.show();
     await waitForMetadata(() => item.getMetadata.mock.callCount() === 1 && !view.loading);
     view.hide();
@@ -238,7 +238,7 @@ describe("Metadata inspector", () => {
       main.showForItem(item);
       await new Promise((resolve) => setTimeout(resolve, 0));
       assert.equal(dock.isVisible(), true);
-      assert.ok(!(item.getMetadata.mock.callCount() > 0));
+      assert.equal(item.getMetadata.mock.callCount(), 0);
     } finally {
       dock.endInitialRestore();
     }
@@ -515,7 +515,7 @@ describe("Metadata inspector", () => {
     assert.equal(main.commandItem({ context: { documentItem: dockItem } }), item);
     await main.provideMetadata().showForItem(dockItem);
     assert.equal(view.source, item);
-    assert.ok(!(dockItem.getMetadata.mock.callCount() > 0));
+    assert.equal(dockItem.getMetadata.mock.callCount(), 0);
   });
 
   it("does not inspect an unowned item supplied to the metadata service", async () => {
@@ -525,7 +525,7 @@ describe("Metadata inspector", () => {
     const view = await show(unowned);
     assert.equal(view.source, item);
     assert.ok(view.element.textContent.includes("Active center document"));
-    assert.ok(!(unowned.getMetadata.mock.callCount() > 0));
+    assert.equal(unowned.getMetadata.mock.callCount(), 0);
   });
 
   it("clears a live source when it leaves an empty active center pane", async () => {
