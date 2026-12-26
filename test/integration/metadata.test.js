@@ -58,13 +58,8 @@ function makeItem(options = {}) {
   return item;
 }
 
-async function until(predicate) {
-  const start = Date.now();
-  while (!predicate()) {
-    if (Date.now() - start > 3000) throw new Error("Metadata did not reach the expected state");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
+const waitForMetadata = (predicate) =>
+  globalThis.conditionPromise(predicate, "metadata update", 3000, 5);
 
 describe("Metadata inspector", () => {
   let main;
@@ -107,7 +102,7 @@ describe("Metadata inspector", () => {
 
   async function show(item) {
     const view = await main.showForItem(item);
-    await until(() => !view.loading && !view.dirty);
+    await waitForMetadata(() => !view.loading && !view.dirty);
     return view;
   }
 
@@ -145,7 +140,7 @@ describe("Metadata inspector", () => {
     const element = view.element;
     const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {});
     item.setValue("Updated metadata");
-    await until(() => element.textContent.includes("Updated metadata"));
+    await waitForMetadata(() => element.textContent.includes("Updated metadata"));
     assert.ok(!(reveal.mock.callCount() > 0));
     const filler = document.createElement("div");
     filler.style.minHeight = "1200px";
@@ -160,10 +155,7 @@ describe("Metadata inspector", () => {
     lumine.keymaps.handleKeyboardEvent(key);
     assert.equal(key.defaultPrevented, true);
     assert.ok(element.scrollTop > 0);
-    assert.deepEqual(
-      reveal.mock.calls.map((call) => call.arguments),
-      [[element]],
-    );
+    assert.deepEqual(globalThis.callArgs(reveal), [[element]]);
     const button = element.querySelector("button");
     assert.equal(lumine.commands.canDispatch(button, "core:move-down"), false);
     await lumine.commands.dispatch(button, "core:move-down");
@@ -181,7 +173,7 @@ describe("Metadata inspector", () => {
   it("shows background text for no document or metadata and restores it after source destruction", async () => {
     const view = main.getView();
     await view.show();
-    await until(() => !view.dirty && !view.loading);
+    await waitForMetadata(() => !view.dirty && !view.loading);
     const empty = () => view.element.querySelector(".panel-empty-state");
     assert.equal(empty().textContent, "Open a document to inspect its metadata.");
     const item = await open({ getMetadata: () => [] });
@@ -193,7 +185,7 @@ describe("Metadata inspector", () => {
     );
     item.getMetadata.mock.mockImplementation(() => section("Available metadata"));
     item.invalidate();
-    await until(() => view.element.textContent.includes("Available metadata"));
+    await waitForMetadata(() => view.element.textContent.includes("Available metadata"));
     assert.equal(empty(), null);
     item.destroy();
     assert.equal(empty().textContent, "Open a document to inspect its metadata.");
@@ -203,18 +195,18 @@ describe("Metadata inspector", () => {
     const gate = deferred();
     const item = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.mock.callCount() === 1 && view.loading);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() === 1 && view.loading);
     assert.equal(view.element.querySelector(".panel-empty-state"), null);
     assert.equal(view.element.querySelector(".dock-loading").textContent, "Loading metadata…");
     gate.resolve([]);
-    await until(() => !view.loading);
+    await waitForMetadata(() => !view.loading);
     assert.equal(
       view.element.querySelector(".panel-empty-state").textContent,
       "No metadata available for this document.",
     );
     item.getMetadata.mock.mockImplementation(() => Promise.reject(new Error("Read failed")));
     item.invalidate();
-    await until(() => Boolean(view.error));
+    await waitForMetadata(() => Boolean(view.error));
     assert.equal(view.element.querySelector(".panel-empty-state"), null);
     assert.equal(
       view.element.querySelector(".metadata-status").textContent,
@@ -228,13 +220,13 @@ describe("Metadata inspector", () => {
     await Promise.resolve();
     assert.ok(!(item.getMetadata.mock.callCount() > 0));
     await view.show();
-    await until(() => item.getMetadata.mock.callCount() === 1 && !view.loading);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() === 1 && !view.loading);
     view.hide();
     item.setValue("Changed while hidden");
     await Promise.resolve();
     assert.equal(item.getMetadata.mock.callCount(), 1);
     await view.show();
-    await until(() => view.element.textContent.includes("Changed while hidden"));
+    await waitForMetadata(() => view.element.textContent.includes("Changed while hidden"));
     assert.equal(item.getMetadata.mock.callCount(), 2);
   });
 
@@ -250,7 +242,7 @@ describe("Metadata inspector", () => {
     } finally {
       dock.endInitialRestore();
     }
-    await until(() => item.getMetadata.mock.callCount() === 1 && !main.view.loading);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() === 1 && !main.view.loading);
   });
 
   it("keeps the remembered document while its own pane receives focus", async () => {
@@ -270,7 +262,7 @@ describe("Metadata inspector", () => {
     const view = await show(first);
     const second = await open({ value: "Second document" });
     second.element.focus();
-    await until(() => view.element.textContent.includes("Second document"));
+    await waitForMetadata(() => view.element.textContent.includes("Second document"));
     assert.equal(view.source, second);
     assert.equal(document.activeElement, second.element);
   });
@@ -279,10 +271,10 @@ describe("Metadata inspector", () => {
     const gate = deferred();
     const first = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(first);
-    await until(() => first.getMetadata.mock.callCount() === 1);
+    await waitForMetadata(() => first.getMetadata.mock.callCount() === 1);
     const signal = first.getMetadata.mock.calls.at(-1).arguments[0].signal;
     const second = await open({ value: "New source" });
-    await until(() => view.element.textContent.includes("New source"));
+    await waitForMetadata(() => view.element.textContent.includes("New source"));
     assert.equal(signal.aborted, true);
     gate.resolve(section("Stale source"));
     await Promise.resolve();
@@ -298,10 +290,10 @@ describe("Metadata inspector", () => {
       getMetadata: () => (replacement ? section("Replacement") : gate.promise),
     });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.mock.callCount() === 1);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() === 1);
     replacement = true;
     item.replaceDocument();
-    await until(() => view.element.textContent.includes("Replacement"));
+    await waitForMetadata(() => view.element.textContent.includes("Replacement"));
     gate.resolve(section("Discarded generation"));
     await Promise.resolve();
     await Promise.resolve();
@@ -312,7 +304,7 @@ describe("Metadata inspector", () => {
     const gate = deferred();
     const item = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.mock.callCount() === 1);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() === 1);
     const signal = item.getMetadata.mock.calls.at(-1).arguments[0].signal;
     lumine.workspace.getRightDock().hide();
     assert.equal(signal.aborted, true);
@@ -340,10 +332,10 @@ describe("Metadata inspector", () => {
     assert.ok(view.element.textContent.includes("Not saved"));
     const filePath = path.join(__dirname, "../../spec/fixtures", "saved.txt");
     item.setPath(filePath);
-    await until(() => view.element.textContent.includes("Saved size"));
+    await waitForMetadata(() => view.element.textContent.includes("Saved size"));
     const calls = item.getMetadata.mock.callCount();
     item.save();
-    await until(() => item.getMetadata.mock.callCount() > calls && !view.loading);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() > calls && !view.loading);
     assert.equal(view.element.querySelector('[data-row="path"]').textContent, filePath);
   });
 
@@ -394,7 +386,7 @@ describe("Metadata inspector", () => {
     const gate = deferred();
     const item = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.mock.callCount() === 1);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() === 1);
     const signal = item.getMetadata.mock.calls.at(-1).arguments[0].signal;
     item.destroy();
     assert.equal(signal.aborted, true);
@@ -467,11 +459,11 @@ describe("Metadata inspector", () => {
     assert.equal(lumine.workspace.paneContainerForItem(view).isVisible(), true);
     assert.notEqual(view.element.querySelector(".dock-loading"), null);
     assert.equal(document.activeElement, item.element);
-    await until(() => view.loading);
+    await waitForMetadata(() => view.loading);
     const other = await open({ value: "Another document" });
     other.element.focus();
     gate.resolve(section("Old source"));
-    await until(() => view.element.textContent.includes("Another document"));
+    await waitForMetadata(() => view.element.textContent.includes("Another document"));
     assert.equal(document.activeElement, other.element);
     assert.ok(!view.element.textContent.includes("Old source"));
   });
@@ -487,7 +479,7 @@ describe("Metadata inspector", () => {
     const gate = deferred();
     const item = await open({ getMetadata: () => gate.promise });
     const view = main.showForItem(item);
-    await until(() => view.loading);
+    await waitForMetadata(() => view.loading);
     await lumine.packages.deactivatePackage("metadata");
     gate.resolve(section("Discarded"));
     assert.equal(view.isDestroyed(), true);
@@ -557,7 +549,7 @@ describe("Metadata inspector", () => {
     const extra = await lumine.workspace.detachPane(lumine.workspace.paneForItem(editor));
     assert.equal(view.source, editor);
     editor.setText("const signal = 43;\n");
-    await until(() => !view.dirty && !view.loading);
+    await waitForMetadata(() => !view.dirty && !view.loading);
     assert.equal(view.source, editor);
     assert.equal(view.element.ownerDocument, document);
     assert.equal(extra.getEditorContainer().getActivePaneItem(), editor);
