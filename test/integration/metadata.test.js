@@ -1,3 +1,5 @@
+const { mock, describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const path = require("node:path");
 const { Emitter } = require("lumine");
 
@@ -21,9 +23,7 @@ function makeItem(options = {}) {
     getTitle: () => options.title ?? "Example document",
     getURI: () => uri,
     getElement: () => element,
-    getMetadata: jasmine
-      .createSpy("getMetadata")
-      .and.callFake((request) => options.getMetadata?.(request) ?? section(value)),
+    getMetadata: mock.fn((request) => options.getMetadata?.(request) ?? section(value)),
     getPaneItemRevision: () => revision,
     onDidChangeMetadata: (callback) => emitter.on("metadata", callback),
     onDidChangePath: (callback) => emitter.on("path", callback),
@@ -73,8 +73,7 @@ describe("Metadata inspector", () => {
   let leases;
 
   beforeEach(async () => {
-    jasmine.useRealClock();
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     items = [];
     gates = [];
     leases = [];
@@ -113,36 +112,41 @@ describe("Metadata inspector", () => {
   }
 
   it("registers commands before constructing an inspector", () => {
-    expect(main.view).toBeUndefined();
-    expect(lumine.commands.canDispatch(lumine.workspace.getElement(), "metadata:show")).toBeTrue();
-    expect(
+    assert.equal(main.view, undefined);
+    assert.equal(lumine.commands.canDispatch(lumine.workspace.getElement(), "metadata:show"), true);
+    assert.equal(
       lumine.commands.canDispatch(lumine.workspace.getElement(), "metadata:toggle"),
-    ).toBeTrue();
-    expect(
+      true,
+    );
+    assert.equal(
       lumine.commands.canDispatch(lumine.workspace.getElement(), "metadata:toggle-focus"),
-    ).toBeTrue();
+      true,
+    );
   });
 
   it("opens a serializable singleton pane item in the right dock", async () => {
     const item = await open();
     const view = await show(item);
-    expect(lumine.workspace.paneContainerForItem(view)).toBe(lumine.workspace.getRightDock());
-    expect(view.getAllowedLocations()).toEqual(["right", "left"]);
-    expect(view.serialize()).toEqual({ deserializer: "metadata/MetadataView" });
-    expect(main.deserializeMetadataView()).toBe(view);
-    expect(view.getSingletonKey()).toBe("lumine://metadata");
-    expect(view.element.textContent).toContain("Current document");
-    expect(lumine.workspace.getModalPanels().some((panel) => panel.getItem() === view)).toBeFalse();
+    assert.equal(lumine.workspace.paneContainerForItem(view), lumine.workspace.getRightDock());
+    assert.deepEqual(view.getAllowedLocations(), ["right", "left"]);
+    assert.deepEqual(view.serialize(), { deserializer: "metadata/MetadataView" });
+    assert.equal(main.deserializeMetadataView(), view);
+    assert.equal(view.getSingletonKey(), "lumine://metadata");
+    assert.ok(view.element.textContent.includes("Current document"));
+    assert.equal(
+      lumine.workspace.getModalPanels().some((panel) => panel.getItem() === view),
+      false,
+    );
   });
 
-  it("scrolls readonly metadata through the shared navigation binding and excludes controls", async () => {
+  it("scrolls readonly metadata through the shared navigation binding and excludes controls", async (t) => {
     const item = await open();
     const view = await show(item);
     const element = view.element;
-    const reveal = spyOn(lumine.scrollbars, "reveal");
+    const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {});
     item.setValue("Updated metadata");
     await until(() => element.textContent.includes("Updated metadata"));
-    expect(reveal).not.toHaveBeenCalled();
+    assert.ok(!(reveal.mock.callCount() > 0));
     const filler = document.createElement("div");
     filler.style.minHeight = "1200px";
     element.append(filler);
@@ -154,21 +158,24 @@ describe("Metadata inspector", () => {
     const key = new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true });
     Object.defineProperty(key, "target", { value: element });
     lumine.keymaps.handleKeyboardEvent(key);
-    expect(key.defaultPrevented).toBeTrue();
-    expect(element.scrollTop).toBeGreaterThan(0);
-    expect(reveal).toHaveBeenCalledOnceWith(element);
+    assert.equal(key.defaultPrevented, true);
+    assert.ok(element.scrollTop > 0);
+    assert.deepEqual(
+      reveal.mock.calls.map((call) => call.arguments),
+      [[element]],
+    );
     const button = element.querySelector("button");
-    expect(lumine.commands.canDispatch(button, "core:move-down")).toBeFalse();
+    assert.equal(lumine.commands.canDispatch(button, "core:move-down"), false);
     await lumine.commands.dispatch(button, "core:move-down");
-    expect(reveal).toHaveBeenCalledTimes(1);
+    assert.equal(reveal.mock.callCount(), 1);
   });
 
   it("releases readonly navigation when the inspector closes", async () => {
     const view = await show(await open());
     const element = view.element;
-    expect(lumine.scrollbars.navigationBindings.has(element)).toBeTrue();
+    assert.equal(lumine.scrollbars.navigationBindings.has(element), true);
     await lumine.workspace.paneForItem(view).destroyItem(view, true);
-    expect(lumine.scrollbars.navigationBindings.has(element)).toBeFalse();
+    assert.equal(lumine.scrollbars.navigationBindings.has(element), false);
   });
 
   it("shows background text for no document or metadata and restores it after source destruction", async () => {
@@ -176,38 +183,41 @@ describe("Metadata inspector", () => {
     await view.show();
     await until(() => !view.dirty && !view.loading);
     const empty = () => view.element.querySelector(".panel-empty-state");
-    expect(empty().textContent).toBe("Open a document to inspect its metadata.");
+    assert.equal(empty().textContent, "Open a document to inspect its metadata.");
     const item = await open({ getMetadata: () => [] });
     await show(item);
-    expect(empty().textContent).toBe("No metadata available for this document.");
-    expect(view.element.querySelector(".metadata-document-title").textContent).toBe(
+    assert.equal(empty().textContent, "No metadata available for this document.");
+    assert.equal(
+      view.element.querySelector(".metadata-document-title").textContent,
       "Example document",
     );
-    item.getMetadata.and.returnValue(section("Available metadata"));
+    item.getMetadata.mock.mockImplementation(() => section("Available metadata"));
     item.invalidate();
     await until(() => view.element.textContent.includes("Available metadata"));
-    expect(empty()).toBeNull();
+    assert.equal(empty(), null);
     item.destroy();
-    expect(empty().textContent).toBe("Open a document to inspect its metadata.");
+    assert.equal(empty().textContent, "Open a document to inspect its metadata.");
   });
 
   it("keeps loading and failure statuses separate from the empty background", async () => {
     const gate = deferred();
     const item = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.calls.count() === 1 && view.loading);
-    expect(view.element.querySelector(".panel-empty-state")).toBeNull();
-    expect(view.element.querySelector(".dock-loading").textContent).toBe("Loading metadata…");
+    await until(() => item.getMetadata.mock.callCount() === 1 && view.loading);
+    assert.equal(view.element.querySelector(".panel-empty-state"), null);
+    assert.equal(view.element.querySelector(".dock-loading").textContent, "Loading metadata…");
     gate.resolve([]);
     await until(() => !view.loading);
-    expect(view.element.querySelector(".panel-empty-state").textContent).toBe(
+    assert.equal(
+      view.element.querySelector(".panel-empty-state").textContent,
       "No metadata available for this document.",
     );
-    item.getMetadata.and.callFake(() => Promise.reject(new Error("Read failed")));
+    item.getMetadata.mock.mockImplementation(() => Promise.reject(new Error("Read failed")));
     item.invalidate();
     await until(() => Boolean(view.error));
-    expect(view.element.querySelector(".panel-empty-state")).toBeNull();
-    expect(view.element.querySelector(".metadata-status").textContent).toBe(
+    assert.equal(view.element.querySelector(".panel-empty-state"), null);
+    assert.equal(
+      view.element.querySelector(".metadata-status").textContent,
       "Document metadata could not be loaded.",
     );
   });
@@ -216,16 +226,16 @@ describe("Metadata inspector", () => {
     const item = await open();
     const view = main.getView();
     await Promise.resolve();
-    expect(item.getMetadata).not.toHaveBeenCalled();
+    assert.ok(!(item.getMetadata.mock.callCount() > 0));
     await view.show();
-    await until(() => item.getMetadata.calls.count() === 1 && !view.loading);
+    await until(() => item.getMetadata.mock.callCount() === 1 && !view.loading);
     view.hide();
     item.setValue("Changed while hidden");
     await Promise.resolve();
-    expect(item.getMetadata).toHaveBeenCalledTimes(1);
+    assert.equal(item.getMetadata.mock.callCount(), 1);
     await view.show();
     await until(() => view.element.textContent.includes("Changed while hidden"));
-    expect(item.getMetadata).toHaveBeenCalledTimes(2);
+    assert.equal(item.getMetadata.mock.callCount(), 2);
   });
 
   it("waits for the restored dock to reveal its contents before reading metadata", async () => {
@@ -235,12 +245,12 @@ describe("Metadata inspector", () => {
     try {
       main.showForItem(item);
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(dock.isVisible()).toBeTrue();
-      expect(item.getMetadata).not.toHaveBeenCalled();
+      assert.equal(dock.isVisible(), true);
+      assert.ok(!(item.getMetadata.mock.callCount() > 0));
     } finally {
       dock.endInitialRestore();
     }
-    await until(() => item.getMetadata.calls.count() === 1 && !main.view.loading);
+    await until(() => item.getMetadata.mock.callCount() === 1 && !main.view.loading);
   });
 
   it("keeps the remembered document while its own pane receives focus", async () => {
@@ -248,11 +258,11 @@ describe("Metadata inspector", () => {
     const view = await show(item);
     lumine.workspace.paneForItem(view).activate();
     view.focus();
-    expect(view.source).toBe(item);
-    expect(view.isFocused()).toBeTrue();
+    assert.equal(view.source, item);
+    assert.equal(view.isFocused(), true);
     view.unfocus();
-    expect(lumine.workspace.getCenter().getActivePaneItem()).toBe(item);
-    expect(view.source).toBe(item);
+    assert.equal(lumine.workspace.getCenter().getActivePaneItem(), item);
+    assert.equal(view.source, item);
   });
 
   it("follows a newly activated document without taking focus", async () => {
@@ -261,24 +271,24 @@ describe("Metadata inspector", () => {
     const second = await open({ value: "Second document" });
     second.element.focus();
     await until(() => view.element.textContent.includes("Second document"));
-    expect(view.source).toBe(second);
-    expect(document.activeElement).toBe(second.element);
+    assert.equal(view.source, second);
+    assert.equal(document.activeElement, second.element);
   });
 
   it("aborts a source request and ignores its late response", async () => {
     const gate = deferred();
     const first = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(first);
-    await until(() => first.getMetadata.calls.count() === 1);
-    const signal = first.getMetadata.calls.mostRecent().args[0].signal;
+    await until(() => first.getMetadata.mock.callCount() === 1);
+    const signal = first.getMetadata.mock.calls.at(-1).arguments[0].signal;
     const second = await open({ value: "New source" });
     await until(() => view.element.textContent.includes("New source"));
-    expect(signal.aborted).toBeTrue();
+    assert.equal(signal.aborted, true);
     gate.resolve(section("Stale source"));
     await Promise.resolve();
     await Promise.resolve();
-    expect(view.source).toBe(second);
-    expect(view.element.textContent).not.toContain("Stale source");
+    assert.equal(view.source, second);
+    assert.ok(!view.element.textContent.includes("Stale source"));
   });
 
   it("refreshes a replacement document at the same item identity", async () => {
@@ -288,60 +298,60 @@ describe("Metadata inspector", () => {
       getMetadata: () => (replacement ? section("Replacement") : gate.promise),
     });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.calls.count() === 1);
+    await until(() => item.getMetadata.mock.callCount() === 1);
     replacement = true;
     item.replaceDocument();
     await until(() => view.element.textContent.includes("Replacement"));
     gate.resolve(section("Discarded generation"));
     await Promise.resolve();
     await Promise.resolve();
-    expect(view.element.textContent).not.toContain("Discarded generation");
+    assert.ok(!view.element.textContent.includes("Discarded generation"));
   });
 
   it("cancels pending metadata when its dock is hidden", async () => {
     const gate = deferred();
     const item = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.calls.count() === 1);
-    const signal = item.getMetadata.calls.mostRecent().args[0].signal;
+    await until(() => item.getMetadata.mock.callCount() === 1);
+    const signal = item.getMetadata.mock.calls.at(-1).arguments[0].signal;
     lumine.workspace.getRightDock().hide();
-    expect(signal.aborted).toBeTrue();
+    assert.equal(signal.aborted, true);
     gate.resolve(section("Hidden result"));
     await Promise.resolve();
     await Promise.resolve();
-    expect(view.sections).toEqual([]);
+    assert.deepEqual(view.sections, []);
   });
 
   it("shows saved file details separately from current document properties", async () => {
-    const filePath = path.join(__dirname, "fixtures", "saved.txt");
+    const filePath = path.join(__dirname, "../../spec/fixtures", "saved.txt");
     const item = await open({ filePath, value: "Unsaved content" });
     const view = await show(item);
-    expect(view.sections[0].id).toBe("metadata:file");
-    expect(view.element.textContent).toContain("File on Disk");
-    expect(view.element.textContent).toContain("Saved size");
-    expect(view.element.textContent).toContain("Saved modified");
-    expect(view.element.textContent).toContain("Unsaved content");
-    expect(view.element.querySelector('[data-row="path"]').textContent).toBe(filePath);
+    assert.equal(view.sections[0].id, "metadata:file");
+    assert.ok(view.element.textContent.includes("File on Disk"));
+    assert.ok(view.element.textContent.includes("Saved size"));
+    assert.ok(view.element.textContent.includes("Saved modified"));
+    assert.ok(view.element.textContent.includes("Unsaved content"));
+    assert.equal(view.element.querySelector('[data-row="path"]').textContent, filePath);
   });
 
   it("refreshes file details after path changes and saves", async () => {
     const item = await open({ filePath: undefined });
     const view = await show(item);
-    expect(view.element.textContent).toContain("Not saved");
-    const filePath = path.join(__dirname, "fixtures", "saved.txt");
+    assert.ok(view.element.textContent.includes("Not saved"));
+    const filePath = path.join(__dirname, "../../spec/fixtures", "saved.txt");
     item.setPath(filePath);
     await until(() => view.element.textContent.includes("Saved size"));
-    const calls = item.getMetadata.calls.count();
+    const calls = item.getMetadata.mock.callCount();
     item.save();
-    await until(() => item.getMetadata.calls.count() > calls && !view.loading);
-    expect(view.element.querySelector('[data-row="path"]').textContent).toBe(filePath);
+    await until(() => item.getMetadata.mock.callCount() > calls && !view.loading);
+    assert.equal(view.element.querySelector('[data-row="path"]').textContent, filePath);
   });
 
   it("keeps document metadata when the saved file is absent", async () => {
-    const item = await open({ filePath: path.join(__dirname, "does-not-exist.txt") });
+    const item = await open({ filePath: path.join(__dirname, "../../spec", "does-not-exist.txt") });
     const view = await show(item);
-    expect(view.element.textContent).toContain("Not present on disk");
-    expect(view.element.textContent).toContain("Current document");
+    assert.ok(view.element.textContent.includes("Not present on disk"));
+    assert.ok(view.element.textContent.includes("Current document"));
   });
 
   it("preserves the file section when an item metadata query fails", async () => {
@@ -350,8 +360,8 @@ describe("Metadata inspector", () => {
       getMetadata: () => Promise.reject(new Error("Read failed")),
     });
     const view = await show(item);
-    expect(view.element.textContent).toContain("Not saved");
-    expect(view.element.textContent).toContain("Document metadata could not be loaded.");
+    assert.ok(view.element.textContent.includes("Not saved"));
+    assert.ok(view.element.textContent.includes("Document metadata could not be loaded."));
   });
 
   it("renders metadata as text and rejects malformed scalar values", async () => {
@@ -371,25 +381,25 @@ describe("Metadata inspector", () => {
       ],
     });
     const view = await show(item);
-    expect(view.element.querySelector("img, script, strong")).toBeNull();
-    expect(view.element.textContent).toContain("<strong>Text only</strong>");
-    expect(view.element.textContent).not.toContain("Unsafe");
-    expect(view.element.textContent).not.toContain("Object");
-    expect(view.element.textContent).toContain("Yes");
-    expect(view.element.textContent).toContain("—");
-    expect(view.element.textContent).toContain("2 KiB");
+    assert.equal(view.element.querySelector("img, script, strong"), null);
+    assert.ok(view.element.textContent.includes("<strong>Text only</strong>"));
+    assert.ok(!view.element.textContent.includes("Unsafe"));
+    assert.ok(!view.element.textContent.includes("Object"));
+    assert.ok(view.element.textContent.includes("Yes"));
+    assert.ok(view.element.textContent.includes("—"));
+    assert.ok(view.element.textContent.includes("2 KiB"));
   });
 
   it("clears a destroyed source and cancels its request", async () => {
     const gate = deferred();
     const item = await open({ getMetadata: () => gate.promise });
     const view = await main.showForItem(item);
-    await until(() => item.getMetadata.calls.count() === 1);
-    const signal = item.getMetadata.calls.mostRecent().args[0].signal;
+    await until(() => item.getMetadata.mock.callCount() === 1);
+    const signal = item.getMetadata.mock.calls.at(-1).arguments[0].signal;
     item.destroy();
-    expect(signal.aborted).toBeTrue();
-    expect(view.source).toBeNull();
-    expect(view.element.textContent).toContain("Open a document");
+    assert.equal(signal.aborted, true);
+    assert.equal(view.source, null);
+    assert.ok(view.element.textContent.includes("Open a document"));
   });
 
   it("moves the same pane item and root between the side docks", async () => {
@@ -399,15 +409,15 @@ describe("Metadata inspector", () => {
     const leftPane = lumine.workspace.getLeftDock().getActivePane();
     const rightPane = lumine.workspace.paneForItem(view);
     await lumine.workspace.movePaneItem(view, { targetPane: leftPane });
-    expect(lumine.workspace.paneForItem(view)).toBe(leftPane);
-    expect(view.source).toBe(item);
-    expect(view.element).toBe(element);
-    expect(main.getView()).toBe(view);
+    assert.equal(lumine.workspace.paneForItem(view), leftPane);
+    assert.equal(view.source, item);
+    assert.equal(view.element, element);
+    assert.equal(main.getView(), view);
     await lumine.workspace.movePaneItem(view, {
       targetPane: rightPane,
     });
-    expect(view.element).toBe(element);
-    expect(view.isDestroyed()).toBeFalse();
+    assert.equal(view.element, element);
+    assert.equal(view.isDestroyed(), false);
   });
 
   it("rejects movement into the center and bottom dock without changing ownership", async () => {
@@ -419,10 +429,10 @@ describe("Metadata inspector", () => {
       lumine.workspace.paneForItem(item),
       lumine.workspace.getBottomDock().getActivePane(),
     ]) {
-      await expectAsync(lumine.workspace.movePaneItem(view, { targetPane })).toBeRejected();
-      expect(lumine.workspace.paneForItem(view)).toBe(pane);
-      expect(view.element).toBe(element);
-      expect(view.isDestroyed()).toBeFalse();
+      await assert.rejects(lumine.workspace.movePaneItem(view, { targetPane }));
+      assert.equal(lumine.workspace.paneForItem(view), pane);
+      assert.equal(view.element, element);
+      assert.equal(view.isDestroyed(), false);
     }
   });
 
@@ -430,11 +440,11 @@ describe("Metadata inspector", () => {
     const item = await open();
     const view = await show(item);
     await lumine.workspace.paneForItem(view).destroyItem(view, true);
-    expect(view.isDestroyed()).toBeTrue();
-    expect(main.view).toBeNull();
+    assert.equal(view.isDestroyed(), true);
+    assert.equal(main.view, null);
     const next = await show(item);
-    expect(next).not.toBe(view);
-    expect(next.element).not.toBe(view.element);
+    assert.notEqual(next, view);
+    assert.notEqual(next.element, view.element);
   });
 
   it("keeps a retired service reference from opening the next generation", async () => {
@@ -443,10 +453,10 @@ describe("Metadata inspector", () => {
     const view = await service.showForItem(item);
     await lumine.packages.deactivatePackage("metadata");
     main = (await lumine.packages.activatePackage("metadata")).mainModule;
-    expect(await service.showForItem(item)).toBeNull();
-    expect(view.isDestroyed()).toBeTrue();
+    assert.equal(await service.showForItem(item), null);
+    assert.equal(view.isDestroyed(), true);
     const next = await main.provideMetadata().showForItem(item);
-    expect(next).not.toBe(view);
+    assert.notEqual(next, view);
   });
 
   it("shows loading immediately, then leaves focus where the user moves it", async () => {
@@ -454,23 +464,23 @@ describe("Metadata inspector", () => {
     const item = await open({ getMetadata: () => gate.promise });
     item.element.focus();
     const view = main.showForItem(item);
-    expect(lumine.workspace.paneContainerForItem(view).isVisible()).toBeTrue();
-    expect(view.element.querySelector(".dock-loading")).not.toBeNull();
-    expect(document.activeElement).toBe(item.element);
+    assert.equal(lumine.workspace.paneContainerForItem(view).isVisible(), true);
+    assert.notEqual(view.element.querySelector(".dock-loading"), null);
+    assert.equal(document.activeElement, item.element);
     await until(() => view.loading);
     const other = await open({ value: "Another document" });
     other.element.focus();
     gate.resolve(section("Old source"));
     await until(() => view.element.textContent.includes("Another document"));
-    expect(document.activeElement).toBe(other.element);
-    expect(view.element.textContent).not.toContain("Old source");
+    assert.equal(document.activeElement, other.element);
+    assert.ok(!view.element.textContent.includes("Old source"));
   });
 
   it("focuses the inspector synchronously only when requested", async () => {
     const item = await open();
     item.element.focus();
     const view = main.showForItem(item, { focus: true });
-    expect(document.activeElement).toBe(view.element);
+    assert.equal(document.activeElement, view.element);
   });
 
   it("retires an inspector while the document read is pending", async () => {
@@ -480,8 +490,8 @@ describe("Metadata inspector", () => {
     await until(() => view.loading);
     await lumine.packages.deactivatePackage("metadata");
     gate.resolve(section("Discarded"));
-    expect(view.isDestroyed()).toBeTrue();
-    expect(lumine.workspace.paneForItem(view)).toBeUndefined();
+    assert.equal(view.isDestroyed(), true);
+    assert.equal(lumine.workspace.paneForItem(view), undefined);
     main = (await lumine.packages.activatePackage("metadata")).mainModule;
   });
 
@@ -490,12 +500,12 @@ describe("Metadata inspector", () => {
     const second = await open({ value: "Second" });
     const secondPane = lumine.workspace.paneForItem(second).splitRight();
     await lumine.workspace.movePaneItem(second, { targetPane: secondPane });
-    expect(lumine.workspace.getCenter().getActivePaneItem()).toBe(second);
+    assert.equal(lumine.workspace.getCenter().getActivePaneItem(), second);
     await main.provideMetadata().showForItem(first);
-    expect(main.view.source).toBe(first);
-    expect(lumine.workspace.getCenter().getActivePaneItem()).toBe(first);
+    assert.equal(main.view.source, first);
+    assert.equal(lumine.workspace.getCenter().getActivePaneItem(), first);
     secondPane.activate();
-    expect(main.view.source).toBe(second);
+    assert.equal(main.view.source, second);
   });
 
   it("keeps inspecting the active center item when another dock receives focus", async () => {
@@ -507,13 +517,13 @@ describe("Metadata inspector", () => {
     const view = await show(item);
     lumine.workspace.paneForItem(dockItem).activate();
     dockItem.element.focus();
-    expect(lumine.workspace.getActivePaneItem()).toBe(dockItem);
-    expect(lumine.workspace.getCenter().getActivePaneItem()).toBe(item);
-    expect(view.source).toBe(item);
-    expect(main.commandItem({ context: { documentItem: dockItem } })).toBe(item);
+    assert.equal(lumine.workspace.getActivePaneItem(), dockItem);
+    assert.equal(lumine.workspace.getCenter().getActivePaneItem(), item);
+    assert.equal(view.source, item);
+    assert.equal(main.commandItem({ context: { documentItem: dockItem } }), item);
     await main.provideMetadata().showForItem(dockItem);
-    expect(view.source).toBe(item);
-    expect(dockItem.getMetadata).not.toHaveBeenCalled();
+    assert.equal(view.source, item);
+    assert.ok(!(dockItem.getMetadata.mock.callCount() > 0));
   });
 
   it("does not inspect an unowned item supplied to the metadata service", async () => {
@@ -521,9 +531,9 @@ describe("Metadata inspector", () => {
     const unowned = makeItem({ value: "Unowned document" });
     items.push(unowned);
     const view = await show(unowned);
-    expect(view.source).toBe(item);
-    expect(view.element.textContent).toContain("Active center document");
-    expect(unowned.getMetadata).not.toHaveBeenCalled();
+    assert.equal(view.source, item);
+    assert.ok(view.element.textContent.includes("Active center document"));
+    assert.ok(!(unowned.getMetadata.mock.callCount() > 0));
   });
 
   it("clears a live source when it leaves an empty active center pane", async () => {
@@ -533,10 +543,10 @@ describe("Metadata inspector", () => {
     await lumine.workspace.movePaneItem(item, {
       targetPane: lumine.workspace.getBottomDock().getActivePane(),
     });
-    expect(item.destroyed).toBeFalse();
-    expect(lumine.workspace.getCenter().getActivePaneItem()).toBeUndefined();
-    expect(view.source).toBeNull();
-    expect(view.element.textContent).toContain("Open a document");
+    assert.equal(item.destroyed, false);
+    assert.equal(lumine.workspace.getCenter().getActivePaneItem(), undefined);
+    assert.equal(view.source, null);
+    assert.ok(view.element.textContent.includes("Open a document"));
   });
 
   it("follows an editor detached after the inspector started observing", async () => {
@@ -545,27 +555,27 @@ describe("Metadata inspector", () => {
     editor.setText("const signal = 42;\n");
     const view = await show(editor);
     const extra = await lumine.workspace.detachPane(lumine.workspace.paneForItem(editor));
-    expect(view.source).toBe(editor);
+    assert.equal(view.source, editor);
     editor.setText("const signal = 43;\n");
     await until(() => !view.dirty && !view.loading);
-    expect(view.source).toBe(editor);
-    expect(view.element.ownerDocument).toBe(document);
-    expect(extra.getEditorContainer().getActivePaneItem()).toBe(editor);
+    assert.equal(view.source, editor);
+    assert.equal(view.element.ownerDocument, document);
+    assert.equal(extra.getEditorContainer().getActivePaneItem(), editor);
     await lumine.workspace.attachWindow(extra);
-    expect(view.source).toBe(editor);
+    assert.equal(view.source, editor);
   });
 
-  it("focuses the physical presentation when moving between the inspector and its source", async () => {
+  it("focuses the physical presentation when moving between the inspector and its source", async (t) => {
     const item = await open();
     const view = await show(item);
     const extra = await lumine.workspace.detachPane(lumine.workspace.paneForItem(item));
-    const mainFocus = spyOn(lumine.workspace.getMainWindow(), "focus");
-    const sourceFocus = spyOn(extra, "focus");
+    const mainFocus = t.mock.method(lumine.workspace.getMainWindow(), "focus", () => {});
+    const sourceFocus = t.mock.method(extra, "focus", () => {});
     view.focus();
-    expect(mainFocus).toHaveBeenCalledTimes(1);
+    assert.equal(mainFocus.mock.callCount(), 1);
     view.unfocus();
-    expect(sourceFocus).toHaveBeenCalledTimes(1);
-    expect(view.source).toBe(item);
+    assert.equal(sourceFocus.mock.callCount(), 1);
+    assert.equal(view.source, item);
     await lumine.workspace.attachWindow(extra);
   });
 });
