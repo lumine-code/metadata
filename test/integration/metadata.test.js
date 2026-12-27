@@ -214,7 +214,7 @@ describe("Metadata inspector", () => {
     );
   });
 
-  it("queries metadata only while the inspector is visible", async () => {
+  it("queries metadata only while the inspector is visible", async (t) => {
     const item = await open();
     const view = main.getView();
     await Promise.resolve();
@@ -222,12 +222,30 @@ describe("Metadata inspector", () => {
     await view.show();
     await waitForMetadata(() => item.getMetadata.mock.callCount() === 1 && !view.loading);
     view.hide();
+    const render = t.mock.method(view, "render");
     item.setValue("Changed while hidden");
     await Promise.resolve();
     assert.equal(item.getMetadata.mock.callCount(), 1);
+    assert.equal(render.mock.callCount(), 0);
     await view.show();
     await waitForMetadata(() => view.element.textContent.includes("Changed while hidden"));
     assert.equal(item.getMetadata.mock.callCount(), 2);
+  });
+
+  it("retains a completed section until a refresh of the same document is ready", async () => {
+    const item = await open({ value: "Old result" });
+    const view = main.showForItem(item);
+    await waitForMetadata(() => view.element.textContent.includes("Old result"));
+    const original = view.element.querySelector(".metadata-section");
+    const gate = deferred();
+    item.getMetadata.mock.mockImplementation(() => gate.promise);
+    item.invalidate();
+    await waitForMetadata(() => view.loading);
+    assert.ok(view.element.querySelector(".metadata-section") === original);
+    assert.ok(original.textContent.includes("Old result"));
+    gate.resolve(section("New result"));
+    await waitForMetadata(() => view.element.textContent.includes("New result"));
+    assert.ok(!view.element.textContent.includes("Old result"));
   });
 
   it("waits for the restored dock to reveal its contents before reading metadata", async () => {
