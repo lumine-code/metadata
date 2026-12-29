@@ -248,6 +248,37 @@ describe("Metadata inspector", () => {
     assert.ok(!view.element.textContent.includes("Old result"));
   });
 
+  it("preserves selected values when only a neighboring metadata row changes", async () => {
+    let lines = 20;
+    const item = await open({
+      getMetadata() {
+        const [document] = section("Some selected text");
+        document.rows.push({ id: "lines", label: "Lines", value: lines });
+        return [document];
+      },
+    });
+    const view = await show(item);
+    const value = () => view.element.querySelector('[data-row="value"]');
+    const selected = value().firstChild;
+    const selection = document.getSelection();
+    selection.setBaseAndExtent(selected, 5, selected, 13);
+    try {
+      lines = 21;
+      item.invalidate();
+      await waitForMetadata(
+        () => view.element.querySelector('[data-row="lines"]')?.textContent === "21",
+      );
+      assert.equal(value().firstChild, selected);
+      assert.equal(selection.toString(), "selected");
+      item.getMetadata.mock.mockImplementation(() => section("New document shape"));
+      item.invalidate();
+      await waitForMetadata(() => value().textContent === "New document shape");
+      assert.equal(view.element.querySelector('[data-row="lines"]'), null);
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
   it("waits for the restored dock to reveal its contents before reading metadata", async () => {
     const item = await open();
     const dock = lumine.workspace.getRightDock();
