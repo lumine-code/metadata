@@ -216,20 +216,189 @@ describe("Metadata inspector", () => {
 
   it("queries metadata only while the inspector is visible", async (t) => {
     const item = await open();
+    const subscribe = t.mock.method(item, "onDidChangeMetadata");
     const view = main.getView();
     await Promise.resolve();
     assert.equal(item.getMetadata.mock.callCount(), 0);
+    assert.equal(subscribe.mock.callCount(), 0);
     await view.show();
     await waitForMetadata(() => item.getMetadata.mock.callCount() === 1 && !view.loading);
+    assert.equal(subscribe.mock.callCount(), 1);
     view.hide();
     const render = t.mock.method(view, "render");
+    const invalidate = t.mock.method(view, "invalidate");
     item.setValue("Changed while hidden");
+    item.save();
     await Promise.resolve();
     assert.equal(item.getMetadata.mock.callCount(), 1);
+    assert.equal(invalidate.mock.callCount(), 0);
     assert.equal(render.mock.callCount(), 0);
     await view.show();
     await waitForMetadata(() => view.element.textContent.includes("Changed while hidden"));
     assert.equal(item.getMetadata.mock.callCount(), 2);
+    assert.equal(subscribe.mock.callCount(), 2);
+    item.setValue("Live again");
+    await waitForMetadata(() => view.element.textContent.includes("Live again"));
+    assert.equal(item.getMetadata.mock.callCount(), 3);
+  });
+
+  it("toggles the same inspector and clears a source destroyed while hidden", async () => {
+    const item = await open();
+    const toggle = () => lumine.commands.dispatch(lumine.workspace.getElement(), "metadata:toggle");
+    await toggle();
+    const view = main.view;
+    await waitForMetadata(() => view.element.textContent.includes("Current document"));
+    await toggle();
+    assert.equal(view.visible, false);
+    item.destroy();
+    assert.ok(view.source === null, "The hidden inspector must release a destroyed item");
+    await toggle();
+    assert.ok(main.view === view, "Toggle should reuse the inspector");
+    assert.equal(view.visible, true);
+    assert.ok(view.element.textContent.includes("Open a document"));
+  });
+
+  it("shows the final document in place on the first frame while disk details are pending", async (t) => {
+    const saved = path.join(__dirname, "../../spec/fixtures", "saved.txt");
+    const alternate = path.join(__dirname, "../../spec/fixtures", "alternate.txt");
+    const next = await open({ filePath: alternate, title: "Next", value: "Next document" });
+    const previous = await open({ filePath: saved, title: "Previous", value: "Previous document" });
+    const gate = deferred();
+    const details = { birthtime: new Date(500), birthtimeMs: 500, mtime: new Date(1000) };
+    t.mock.method(main.getView(), "readSavedFile", async (file) => ({
+      stat: { ...details, size: file === saved ? 12 : await gate.promise },
+    }));
+    const view = await show(previous);
+    const value = () => view.element.querySelector('[data-row="value"]');
+    const row = value();
+    view.hide();
+    const subscribe = t.mock.method(previous, "onDidChangeMetadata");
+    const replace = t.mock.method(view.element, "replaceChildren");
+    view.show();
+    lumine.workspace.paneForItem(next).activateItem(next, { activatePane: true });
+    next.element.focus();
+    await waitForFrames(() => true, {
+      frames: 1,
+      description: "metadata after a dock and document switch",
+    });
+    assert.equal(subscribe.mock.callCount(), 0);
+    assert.equal(previous.getMetadata.mock.callCount(), 1);
+    assert.equal(next.getMetadata.mock.callCount(), 1);
+    assert.ok(document.activeElement === next.element, "Metadata must leave focus in the document");
+    assert.ok(value() === row, "The new value should reuse the mounted row");
+    assert.equal(row.textContent, "Next document");
+    assert.equal(view.element.querySelector("h1").textContent, "Next");
+    assert.equal(view.element.querySelector('[data-row="path"]').textContent, alternate);
+    assert.equal(view.element.querySelector('[data-row="size"]').textContent, "—");
+    assert.equal(view.element.ariaBusy, "true");
+    assert.equal(replace.mock.callCount(), 0);
+    const selection = document.getSelection();
+    selection.setBaseAndExtent(row.firstChild, 13, row.firstChild, 5);
+    try {
+      gate.resolve(99);
+      await waitForMetadata(() => !view.loading);
+      assert.equal(view.element.querySelector('[data-row="size"]').textContent, "99 B");
+      assert.equal(view.element.ariaBusy, "false");
+      assert.equal(replace.mock.callCount(), 0);
+      assert.equal(selection.toString(), "document");
+      assert.equal(selection.anchorOffset, 13);
+      assert.equal(selection.focusOffset, 5);
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
+  it("keeps a document selection when a delayed disk read returns fewer rows", async (t) => {
+    const filePath = path.join(__dirname, "../../spec/fixtures", "saved.txt");
+    const item = await open({ filePath, value: "Some selected text" });
+    const view = main.getView();
+    const selection = document.getSelection();
+    let gate;
+    t.mock.method(view, "readSavedFile", () => gate.promise);
+    for (const [result, ids] of [
+      [{ stat: { size: 12, mtime: new Date(500), birthtimeMs: 0 } }, ["path", "size", "modified"]],
+      [{ error: { code: "ENOENT" } }, ["path", "status"]],
+    ]) {
+      gate = deferred();
+      item.replaceDocument();
+      view.show();
+      await waitForFrames(() => view.element.querySelector('[data-row="created"]'), {
+        frames: 1,
+        description: "pending disk rows before a shorter response",
+      });
+      const selected = view.element.querySelector('[data-row="value"]').firstChild;
+      selection.setBaseAndExtent(selected, 13, selected, 5);
+      try {
+        gate.resolve(result);
+        await waitForMetadata(() => !view.loading);
+        const rows = view.element.querySelectorAll('[data-section="metadata:file"] dd');
+        assert.deepEqual(
+          Array.from(rows, (row) => row.dataset.row),
+          ids,
+        );
+        assert.ok(selection.anchorNode === selected, "The selected text should remain mounted");
+        assert.equal(selection.toString(), "selected");
+        assert.equal(selection.anchorOffset, 13);
+        assert.equal(selection.focusOffset, 5);
+      } finally {
+        selection.removeAllRanges();
+      }
+    }
+  });
+
+  it("ignores an earlier read of the same item after a hide and immediate return", async () => {
+    const gate = deferred();
+    const item = await open({ getMetadata: () => gate.promise });
+    const view = main.showForItem(item);
+    await waitForMetadata(() => item.getMetadata.mock.callCount() === 1);
+    const signal = item.getMetadata.mock.calls[0].arguments[0].signal;
+    view.hide();
+    item.getMetadata.mock.mockImplementation(() => section("Current result"));
+    view.show();
+    assert.equal(signal.aborted, true);
+    await waitForMetadata(() => view.element.textContent.includes("Current result"));
+    gate.resolve(section("Stale result"));
+    await globalThis.flushMicrotasks(5);
+    assert.equal(view.element.querySelector('[data-row="value"]').textContent, "Current result");
+    assert.equal(item.getMetadata.mock.callCount(), 2);
+  });
+
+  it("keeps a completed empty page while the same document refreshes", async () => {
+    const item = await open({ getMetadata: () => [] });
+    const view = await show(item);
+    const empty = view.element.querySelector(".panel-empty-state");
+    const gate = deferred();
+    item.getMetadata.mock.mockImplementation(() => gate.promise);
+    item.invalidate();
+    await waitForMetadata(() => view.loading);
+    assert.ok(empty && empty.isConnected, "A refresh should keep the existing empty page");
+    assert.ok(!view.element.querySelector(".dock-loading"), "A refresh must not flash the loader");
+    gate.resolve(section("Ready"));
+    await waitForMetadata(() => view.element.textContent.includes("Ready"));
+  });
+
+  it("discards late disk details after a replacement at the same path", async (t) => {
+    const filePath = path.join(__dirname, "../../spec/fixtures", "saved.txt");
+    const item = await open({ filePath, value: "First version" });
+    const old = deferred();
+    const replacement = deferred();
+    let active = old;
+    t.mock.method(main.getView(), "readSavedFile", () => active.promise);
+    const view = main.showForItem(item);
+    await waitForMetadata(() => view.element.textContent.includes("First version"));
+    active = replacement;
+    item.setValue("New version");
+    item.replaceDocument();
+    await waitForFrames(() => view.element.textContent.includes("New version"), {
+      frames: 1,
+      description: "replacement metadata before either disk read completes",
+    });
+    replacement.resolve({ stat: { size: 44, mtime: new Date(500), birthtimeMs: 0 } });
+    await waitForMetadata(() => !view.loading);
+    old.resolve({ stat: { size: 77, mtime: new Date(1000), birthtimeMs: 0 } });
+    await globalThis.flushMicrotasks(5);
+    assert.equal(view.element.querySelector('[data-row="size"]').textContent, "44 B");
+    assert.equal(view.element.querySelector('[data-row="value"]').textContent, "New version");
   });
 
   it("retains a completed section until a refresh of the same document is ready", async () => {
